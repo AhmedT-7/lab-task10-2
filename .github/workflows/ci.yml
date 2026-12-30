@@ -1,0 +1,49 @@
+name: CI
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      COMPOSE_PROJECT_NAME: lab10
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - run: npm install --package-lock-only --ignore-scripts
+      - run: npm ci
+      - run: npm test
+      - name: Build the backend image
+        run: docker build -t lab10-api .
+      - name: Run the API with MongoDB
+        run: |
+          docker compose up -d --wait mongo
+          docker run -d --name lab10-check --network lab10_default -e MONGO_URI=mongodb://mongo:27017/lab10 -p 5000:5000 lab10-api
+          curl -fsS --retry 15 --retry-delay 2 --retry-all-errors http://localhost:5000/api/health
+          docker rm -f lab10-check
+      - name: Start MongoDB and Express with Compose
+        run: docker compose up -d --build
+      - name: Test the API and database
+        run: |
+          curl -fsS --retry 15 --retry-delay 2 --retry-all-errors http://localhost:5000/api/health
+          book=$(curl -fsS -H 'Content-Type: application/json' -d '{"title":"The Hobbit","author":"J.R.R. Tolkien"}' http://localhost:5000/books)
+          id=$(echo "$book" | jq -er '._id')
+          curl -fsS "http://localhost:5000/books/$id" | jq -e '.title == "The Hobbit"'
+          curl -fsS -X DELETE "http://localhost:5000/books/$id"
+          curl -fsS http://localhost:5000/books | jq -e 'length == 0'
+      - name: Show container logs on failure
+        if: failure()
+        run: docker compose logs
+      - name: Stop the test containers
+        if: always()
+        run: docker compose down -v
